@@ -126,14 +126,3 @@ export async function clearAll() {
   await tx(STORE_SESSIONS, 'readwrite', (store) => reqToPromise(store.clear()));
   await tx(STORE_AUDIO, 'readwrite', (store) => reqToPromise(store.clear()));
 }
-
-// ---- File System Access handles (e.g. the cowork folder) ----
-
-export async function getFsHandle(key) {
-  return tx(STORE_FS, 'readonly', (store) => reqToPromise(store.get(key)));
-}
-
-export async function setFsHandle(key, handle) {
-  return tx(STORE_FS, 'readwrite', (store) =>
-    reqToPromise(handle == null ? store.delete(key) : store.put(handle, key)));
-}

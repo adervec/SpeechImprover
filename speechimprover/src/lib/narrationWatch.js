@@ -1,6 +1,6 @@
 // Tachyread watcher: speech done in Tachyread counts as training here.
 //
-// Tachyread writes small JSON logs into its folder's speech/ subfolder (no audio, no text):
+// Tachyread puts small JSON logs (no audio, no text) in the shared cloud file shared-speech.json:
 //   • `tachyread-narration-*.json` (protocol `tachyread-narration` v1) — one per audiobook narration
 //     session from its read-through recorder → a completion-only session (pace, quality, steadiness).
 //   • `tachyread-speaking-*.json` (protocol `tachyread-speaking` v1) — one per "advance by reading
@@ -8,41 +8,15 @@
 //     keys; pace and filler economy are rescored here from the words read and fillers heard, so
 //     every session sits on one scale. Face-camera "presenting" scores (eye contact, head
 //     steadiness, expressiveness, articulation) ride along under metrics.presenting.
-// Point SpeechImprover at that folder and every log becomes a session — streaks, the activity grid,
-// trends and practice-time totals all count it automatically.
-//
-// The mapping is import-clean (no FS access) so it's testable; folder scanning is the only
-// browser-bound part. Dedupe is by importKey (the log's file name) checked against the DB at
-// scan time, so re-scans and reloads never double-import. See demo() for the self-check.
+// Every log becomes a session — streaks, the activity grid, trends and practice-time totals all
+// count it. Dedupe is by importKey (the log's name), so a re-read never double-imports.
 
-import { getFsHandle, setFsHandle, getAllSessions } from './db.js';
+import { getAllSessions } from './db.js';
 import { ATTRIBUTE_MAP, overallScore, computeDistances } from './analysis/attributes.js';
 
-const KEY = 'tachyreadNarrationDir';
 export const NARRATION_PROTOCOL = 'tachyread-narration';
 export const SPEAKING_PROTOCOL = 'tachyread-speaking';
 export const LOG_FILE = /^tachyread-(narration|speaking)-.*\.json$/;
-export const FS_SUPPORTED = typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
-
-export async function pickNarrationDir() {
-  const handle = await window.showDirectoryPicker({ id: 'speechimprover-tachyread', mode: 'read' });
-  await setFsHandle(KEY, handle);
-  return handle;
-}
-export function getNarrationDir() {
-  return getFsHandle(KEY);
-}
-export async function forgetNarrationDir() {
-  await setFsHandle(KEY, null);
-}
-export async function ensureReadPermission(dir, ask = false) {
-  if (!dir) return false;
-  const q = await (dir.queryPermission?.({ mode: 'read' }) ?? 'granted');
-  if (q === 'granted') return true;
-  if (!ask) return false; // silent path (app load) must not throw permission prompts around
-  const r = await (dir.requestPermission?.({ mode: 'read' }) ?? 'granted');
-  return r === 'granted';
-}
 
 // ---------- pure mapping (log file → session record) ----------
 export function isNarrationLog(o) {
@@ -154,47 +128,10 @@ export function sessionFromSpeakingLog(log, fileName, existingKeys) {
   };
 }
 
-// ---------- folder scan (browser only) ----------
-// Reads every tachyread-narration-*.json and tachyread-speaking-*.json in the folder, maps the new
-// ones, and hands them to `addSession`. Returns { imported, seen }. Never throws on a bad file —
-// one corrupt log must not block the rest.
-export async function scanNarrationDir(dir, addSession) {
-  const all = await getAllSessions();
-  const existingKeys = new Set(all.map((s) => s.importKey).filter(Boolean));
-  let imported = 0, seen = 0;
-  for await (const entry of dir.values()) {
-    if (entry.kind !== 'file' || !LOG_FILE.test(entry.name)) continue;
-    seen++;
-    try {
-      const log = JSON.parse(await (await entry.getFile()).text());
-      const session = sessionFromLog(log, entry.name, existingKeys);
-      if (session) {
-        await addSession(session);
-        existingKeys.add(entry.name);
-        imported++;
-      }
-    } catch {
-      /* unreadable or half-written log — skip it, next scan may catch it */
-    }
-  }
-  return { imported, seen };
-}
-
-// Silent auto-scan for app load: only runs when a folder is linked AND permission persists.
-export async function autoScanNarrations(addSession) {
-  try {
-    const dir = await getNarrationDir();
-    if (!dir || !(await ensureReadPermission(dir, false))) return null;
-    return await scanNarrationDir(dir, addSession);
-  } catch {
-    return null;
-  }
-}
-
 // ---------- the shared cloud file (house standard 27) ----------
 // Tachyread owns `shared-speech.json` in the reader's cloud folder and is the only app that writes
-// it: { schema: 1, owner: 'tachyread', updated, logs: [{ id: <log file name>, log }] }, the same
-// logs it puts in its speech/ folder. We only read it, so speaking done in Tachyread on a phone
+// it: { schema: 1, owner: 'tachyread', updated, logs: [{ id: <log file name>, log }] }, the
+// logs above. We only read it, so speaking done in Tachyread on a phone
 // shows up here too. The session id comes from the log name: two devices importing the same log
 // end up with one take after sync.
 export const SHARED_SPEECH = 'shared-speech.json';

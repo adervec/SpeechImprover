@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useStore } from '../lib/store.jsx';
 import { useDriveSync } from '../lib/driveSync.jsx';
 import { useRecorder } from '../lib/recorderContext.jsx';
@@ -10,15 +10,11 @@ import { exportData, importData, downloadJson } from '../lib/exportImport.js';
 import { formatBytes, localDayKey, formatTime } from '../lib/format.js';
 import { eraseAllLocalData } from '../lib/eraseAll.js';
 import { deleteDatabase } from '../lib/db.js';
-import {
-  FS_SUPPORTED, pickNarrationDir, getNarrationDir, forgetNarrationDir,
-  ensureReadPermission, scanNarrationDir,
-} from '../lib/narrationWatch.js';
 
 export default function Settings() {
   const {
     settings, updateSettings, profile, updateProfile, sessions,
-    purgeAllAudio, refresh, addSession,
+    purgeAllAudio, refresh,
   } = useStore();
   const drive = useDriveSync();
   const { startMonitor, stopMonitor, isMonitoring, recognitionSupported } = useRecorder();
@@ -27,33 +23,6 @@ export default function Settings() {
   const fileRef = useRef(null);
   const [confirm, setConfirm] = useState(null);
   const [includeAudio, setIncludeAudio] = useState(true);
-  const [narrationDir, setNarrationDir] = useState(null);
-  const [scanning, setScanning] = useState(false);
-  useEffect(() => { getNarrationDir().then((d) => d && setNarrationDir(d)).catch(() => {}); }, []);
-
-  async function linkNarrationFolder() {
-    try {
-      const dir = await pickNarrationDir();
-      setNarrationDir(dir);
-      await runNarrationScan(dir);
-    } catch { /* cancelled */ }
-  }
-  async function runNarrationScan(dir = narrationDir) {
-    if (!dir) return;
-    setScanning(true);
-    try {
-      if (!(await ensureReadPermission(dir, true))) { toast('Folder access was denied.'); return; }
-      const res = await scanNarrationDir(dir, addSession);
-      toast(res.imported
-        ? `Imported ${res.imported} session${res.imported === 1 ? '' : 's'} from Tachyread.`
-        : res.seen ? 'No new Tachyread sessions — everything already imported.' : 'No Tachyread logs in that folder yet.');
-    } catch (err) {
-      toast(`Scan failed: ${err.message || err}`);
-    } finally {
-      setScanning(false);
-    }
-  }
-
   const totalAudio = useMemo(() => sessions.reduce((sum, s) => sum + (s.audioBytes || 0), 0), [sessions]);
   const audioCount = useMemo(() => sessions.filter((s) => s.audioId).length, [sessions]);
 
@@ -143,8 +112,8 @@ export default function Settings() {
       <div className="card">
         <div className="card-head"><h3>Tachyread speech</h3></div>
         <p className="small muted" style={{ marginTop: 0 }}>
-          Speaking in Tachyread is speech practice. Point this app at the <b>speech/</b> subfolder of
-          your Tachyread folder: Tachyread drops a small log per session there (no audio, no text).
+          Speaking in Tachyread is speech practice. Sign in to the same cloud in both apps and turn on
+          Cloud sync below: each Tachyread session (a small log, no audio, no text) comes in here.
           Audiobook <b>narration</b> comes in as a completed training session (pace, quality,
           steadiness); <b>reading aloud to advance the text</b> comes in <b>scored</b> — Tachyread’s
           live voice scores on this app’s attributes, pace and filler economy rescored from the words
@@ -152,26 +121,6 @@ export default function Settings() {
           articulation) when that was on. All of it counts toward your streak, activity grid, trends
           and practice time.
         </p>
-        {!FS_SUPPORTED && <p className="small muted">Folder watching needs a Chromium browser (Chrome, Edge, Brave).</p>}
-        {FS_SUPPORTED && (
-          <div className="row wrap">
-            {narrationDir ? (
-              <>
-                <span className="badge">📁 {narrationDir.name}</span>
-                <button className="btn" disabled={scanning} onClick={() => runNarrationScan()}>{scanning ? 'Scanning…' : '↻ Scan now'}</button>
-                <button className="btn" onClick={async () => { await forgetNarrationDir(); setNarrationDir(null); }}>Forget folder</button>
-              </>
-            ) : (
-              <button className="btn" onClick={linkNarrationFolder}>📁 Watch Tachyread’s speech folder…</button>
-            )}
-          </div>
-        )}
-        {narrationDir && (
-          <p className="tiny muted" style={{ marginTop: 10 }}>
-            The folder is also scanned automatically when the app opens (when the browser has kept
-            permission). Already-imported sessions are never duplicated.
-          </p>
-        )}
       </div>
 
       {/* Cloud sync */}
