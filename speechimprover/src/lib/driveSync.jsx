@@ -10,6 +10,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { useStore } from './store.jsx';
 import { getAllSessions, putSession, deleteSession as dbDeleteSession, deleteAudio } from './db.js';
 import { mergeDocs, forSync } from './syncMerge.js';
+import { importSharedSpeech } from './narrationWatch.js';
 
 const FILE_NAME = 'speechimprover-sync.json';
 const POLL_MS = 45000;
@@ -32,7 +33,7 @@ function saveTombstones(ids) {
 const DriveSyncContext = createContext(null);
 
 export function DriveSyncProvider({ children }) {
-  const { profile, settings, sessions, updateProfile, updateSettings, refresh } = useStore();
+  const { profile, settings, sessions, updateProfile, updateSettings, refresh, addSession } = useStore();
   const [connected, setConnected] = useState(() => localStorage.getItem(CONNECTED_KEY) === '1');
   const [status, setStatus] = useState('idle'); // idle | syncing | synced | error
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
@@ -93,6 +94,7 @@ export function DriveSyncProvider({ children }) {
       await c.signIn({ silent: !interactive });
       setAccount(window.appFont?.getAccount?.() || null);
       await c.syncDoc(FILE_NAME, { load, save, merge: mergeDocs });
+      await importSharedSpeech(addSession).catch(() => {}); // speaking done in Tachyread (standard 27)
       setLastSyncedAt(Date.now());
       setStatus('synced');
       setConnected(true);
@@ -103,7 +105,7 @@ export function DriveSyncProvider({ children }) {
     } finally {
       syncingRef.current = false;
     }
-  }, [load, save]);
+  }, [load, save, addSession]);
 
   const connect = useCallback(() => runSync({ interactive: true }), [runSync]);
 

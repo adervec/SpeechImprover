@@ -7,7 +7,8 @@
     "speechimprover"
   ],
   "drive": [
-    "speechimprover-sync.json"
+    "speechimprover-sync.json",
+    "shared-speech.json"
   ],
   "caches": [],
   "export": "Settings > Data & storage > Export data (JSON)"

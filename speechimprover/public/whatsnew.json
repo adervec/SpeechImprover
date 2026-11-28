@@ -1,5 +1,11 @@
 [
   {
+    "date": "2026-11-28",
+    "items": [
+      "Reading aloud in Tachyread now shows up here by itself when you are signed in to the same cloud on both apps, on your phone too: each read-aloud and narration session becomes a take you can see in your history, trends and streak."
+    ]
+  },
+  {
     "date": "2026-11-22",
     "items": [
       "Dates and times now follow your choice under the font picker (ISO 2026-11-22 by default, or your region's style), everywhere in the app.",

@@ -191,6 +191,40 @@ export async function autoScanNarrations(addSession) {
   }
 }
 
+// ---------- the shared cloud file (house standard 27) ----------
+// Tachyread owns `shared-speech.json` in the reader's cloud folder and is the only app that writes
+// it: { schema: 1, owner: 'tachyread', updated, logs: [{ id: <log file name>, log }] }, the same
+// logs it puts in its speech/ folder. We only read it, so speaking done in Tachyread on a phone
+// shows up here too. The session id comes from the log name: two devices importing the same log
+// end up with one take after sync.
+export const SHARED_SPEECH = 'shared-speech.json';
+
+export function sessionsFromShared(doc, existingKeys = new Set()) {
+  if (!doc || doc.owner !== 'tachyread' || !Array.isArray(doc.logs)) return [];
+  const out = [];
+  for (const e of doc.logs) {
+    if (!e || typeof e.id !== 'string' || !LOG_FILE.test(e.id)) continue;
+    let s = null;
+    try { s = sessionFromLog(e.log, e.id, existingKeys); } catch { /* one bad log never blocks the rest */ }
+    if (!s) continue;
+    existingKeys.add(e.id);
+    out.push({ ...s, id: `TR-${e.id.replace(/\.json$/, '')}` });
+  }
+  return out;
+}
+
+// Signed in only (never shows a sign-in window). Returns { imported } or null.
+export async function importSharedSpeech(addSession, cloud = globalThis.window?.appFont?.cloud) {
+  if (!cloud?.signedIn?.()) return null;
+  const text = await cloud.read(SHARED_SPEECH);
+  if (!text) return { imported: 0 };
+  const doc = window.appFont.parseJSON(text, 30e6);
+  const keys = new Set((await getAllSessions()).map((s) => s.importKey).filter(Boolean));
+  const fresh = sessionsFromShared(doc, keys);
+  for (const s of fresh) await addSession(s);
+  return { imported: fresh.length };
+}
+
 // ---------- runnable self-check: node -e "import('./src/lib/narrationWatch.js').then(m=>m.demo())" ----------
 export function demo() {
   const assert = (c, msg) => { if (!c) throw new Error(`demo failed: ${msg}`); };
@@ -235,5 +269,12 @@ export function demo() {
   assert(sessionFromLog({ ...sp, session: { ...sp.session, words: 0 } }, 'f3.json', new Set()) === null, 'nothing read → nothing imported');
   assert(sessionFromLog({ ...sp, version: 2 }, 'f4.json', new Set()) === null, 'future versions rejected');
   console.log('narrationWatch demo: all cases pass');
+  {
+    const shared = { owner: 'tachyread', logs: [{ id: 'tachyread-narration-a.json', log }, { id: 'evil.json', log }, { id: 'tachyread-narration-b.json', log: { junk: 1 } }] };
+    const got = sessionsFromShared(shared, new Set());
+    assert(got.length === 1 && got[0].id === 'TR-tachyread-narration-a' && got[0].importKey === 'tachyread-narration-a.json', 'shared file: valid log in, odd names and bad logs out, id from the log name');
+    assert(sessionsFromShared(shared, new Set(['tachyread-narration-a.json'])).length === 0, 'shared file: already imported (folder or cloud) is skipped');
+    assert(sessionsFromShared({ ...shared, owner: 'someone' }).length === 0, 'shared file: only Tachyread owns it');
+  }
   return true;
 }
