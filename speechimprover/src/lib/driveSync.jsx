@@ -11,6 +11,7 @@ import { useStore } from './store.jsx';
 import { getAllSessions, putSession, deleteSession as dbDeleteSession, deleteAudio } from './db.js';
 import { mergeDocs, forSync } from './syncMerge.js';
 import { importSharedSpeech } from './narrationWatch.js';
+import { flushMoves } from './tachyreadBooks.js';
 
 const FILE_NAME = 'speechimprover-sync.json';
 const POLL_MS = 45000;
@@ -95,6 +96,7 @@ export function DriveSyncProvider({ children }) {
       setAccount(window.appFont?.getAccount?.() || null);
       await c.syncDoc(FILE_NAME, { load, save, merge: mergeDocs });
       await importSharedSpeech(addSession).catch(() => {}); // speaking done in Tachyread (standard 27)
+      await flushMoves().catch(() => {}); // how far Just speak read a Tachyread book, waiting since offline
       setLastSyncedAt(Date.now());
       setStatus('synced');
       setConnected(true);

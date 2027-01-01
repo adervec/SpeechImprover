@@ -93,6 +93,9 @@ export function createLiveAnalyzer(sr) {
       }
     },
 
+    // The newest window's point ({ t, rms, f0, speech }), for a trace that outlives this analyser.
+    last() { return history[history.length - 1] || null; },
+
     // Acoustic metrics so far (merge transcript metrics on top before scoring).
     snapshot() {
       const medianF0 = median(f0s);

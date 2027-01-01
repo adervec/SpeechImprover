@@ -4,17 +4,21 @@
 // comes at the end. Each finished chunk is checkpointed, so a crash loses at most
 // one chunk and the sitting can be recovered.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../lib/store.jsx';
 import { useRecorder } from '../lib/recorderContext.jsx';
 import { useToast } from '../components/ui.jsx';
 import SessionReport from '../components/SessionReport.jsx';
 import LiveFeedback from '../components/LiveFeedback.jsx';
 import SittingTrends from '../components/SittingTrends.jsx';
-import { createSitting, summarizeSitting, driftNudges, runningScores, CHUNK_SEC } from '../lib/sitting.js';
+import LiveWave from '../components/LiveWave.jsx';
+import ReadingProgress from '../components/ReadingProgress.jsx';
+import { loadTachyreadBooks, bookWindow, wordsRead, recordMove } from '../lib/tachyreadBooks.js';
+import { readingCoverage } from '../lib/analysis/speechMetrics.js';
+import { createSitting, summarizeSitting, driftNudges, runningScores, measuresOf, CHUNK_SEC } from '../lib/sitting.js';
 import { putAudio, getAudio, deleteAudio } from '../lib/db.js';
 import { requestSpeechReview } from '../lib/coworkEngine.jsx';
-import { formatDuration } from '../lib/format.js';
+import { formatDuration, formatNumber } from '../lib/format.js';
 import { ATTRIBUTES } from '../lib/analysis/attributes.js';
 import { t } from '../lib/i18n.js';
 
@@ -40,6 +44,7 @@ function nudgeText(id) {
     case 'paceDown': return t('Your pace is dropping — pick it back up.');
     case 'energyFading': return t('Your energy is fading — breathe low and send the last word out.');
     case 'pitchFlattening': return t('Your pitch is flattening — let it move again.');
+    case 'pitchRising': return t('Your pitch is creeping up — relax your throat and let it settle.');
     case 'clarityFading': return t('Your consonants are softening — open your mouth more.');
     case 'fillersRising': return t('Fillers are creeping in — pause instead.');
     default: return '';
@@ -61,6 +66,52 @@ function sessionFrom(summary) {
   };
 }
 
+// The Tachyread book being read: the text from your place there, following your voice.
+function TachyReading({ book, win, heard }) {
+  const upTo = useMemo(() => readingCoverage(win.text, heard).lastMatched, [win, heard]);
+  const read = upTo < 0 ? 0 : win.tokToWord[upTo] + 1;
+  // only the next few hundred words are drawn (a prefix, so token positions stay the same):
+  // thousands of words re-rendered on every recognised phrase would stutter on a phone
+  const shown = useMemo(() => book.words.slice(0, Math.ceil((read + 400) / 200) * 200).join(' '), [book, read]);
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h3>{book.title || t('Tachyread book')}</h3>
+        <span className="tiny muted">{t.n('{n} word read', '{n} words read', read)}</span>
+      </div>
+      <div className="small" style={{ maxHeight: '40vh', overflowY: 'auto', lineHeight: 1.7 }}>
+        <ReadingProgress text={shown} upTo={upTo} />
+      </div>
+    </div>
+  );
+}
+
+// Pitch, live: the last ~15 s as a trace over the sound, this part's numbers, and how the
+// part compares with the sitting so far (in semitones, the unit the ear hears).
+function PitchCard({ live }) {
+  const m = live?.metrics;
+  const f0 = m?.medianF0Hz > 0 ? m.medianF0Hz : null;
+  const past = (live?.chunks || []).map(measuresOf).filter((x) => x.f0);
+  const base = past.length ? past.reduce((a, x) => a + x.f0, 0) / past.length : null;
+  const shift = f0 && base ? 12 * Math.log2(f0 / base) : null;
+  const slope = f0 ? m.terminalSlope : null;
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h3>{t('Pitch')}</h3>
+        <span className="tiny muted">{t('the last 15 seconds · the line is your pitch')}</span>
+      </div>
+      <LiveWave history={live?.trace || []} />
+      <div className="row wrap" style={{ gap: '4px 18px', marginTop: 8 }}>
+        <span className="tiny muted">{t('This part')} <b className="mono">{f0 ? `${formatNumber(f0)} Hz` : '–'}</b></span>
+        <span className="tiny muted">{t('Variation')} <b className="mono">{f0 ? `${formatNumber(m.f0StdSemitones, 1)} st` : '–'}</b></span>
+        <span className="tiny muted">{t('Phrase endings')} <b className="mono">{slope == null ? '–' : slope > 0.5 ? t('rising') : slope < -0.5 ? t('falling') : t('level')}</b></span>
+        {shift != null && <span className="tiny muted">{t('Against the sitting so far')} <b className="mono">{`${shift >= 0 ? '+' : ''}${formatNumber(shift, 1)} st`}</b></span>}
+      </div>
+    </div>
+  );
+}
+
 export default function Sitting({ route, navigate }) {
   const { profile, settings, updateSettings, addSession, removeSession } = useStore();
   const recorder = useRecorder();
@@ -78,12 +129,22 @@ export default function Sitting({ route, navigate }) {
   const chunkSec = Math.max(10, Number(route?.query?.chunk) || CHUNK_SEC);
   const recognitionOn = settings.recognitionEnabled && recorder.recognitionSupported;
   const live = recorder.sittingLive;
+  // Tachyread's recent books (shared-reading.json): read one aloud from your place there
+  const [tachyBooks, setTachyBooks] = useState([]);
+  const [tachyId, setTachyId] = useState(null);
+  const tachyBook = tachyBooks.find((b) => b.id === tachyId) || null;
+  const win = useMemo(() => (tachyBook ? bookWindow(tachyBook) : null), [tachyBook]);
+  useEffect(() => { loadTachyreadBooks().then(setTachyBooks).catch(() => {}); }, []);
 
   useEffect(() => () => { if (urlRef.current) URL.revokeObjectURL(urlRef.current); }, []);
 
-  // Keep the screen awake while a sitting runs (re-acquired when the tab comes back).
+  // While a sitting runs, background sync waits (it must not re-render or save mid-sitting) and
+  // the screen stays awake: appFont.cloud.hold does both (standards 34, 37).
   useEffect(() => {
-    if (phase !== 'running' || !navigator.wakeLock) return undefined;
+    if (phase !== 'running') return undefined;
+    const hold = globalThis.window?.appFont?.cloud?.hold;
+    if (hold) return hold('Just speak sitting');
+    if (!navigator.wakeLock) return undefined;
     const acquire = () => navigator.wakeLock.request('screen').then((l) => { wakeRef.current = l; }).catch(() => {});
     const onVis = () => { if (document.visibilityState === 'visible') acquire(); };
     acquire();
@@ -130,6 +191,11 @@ export default function Sitting({ route, navigate }) {
     const rec = await recorder.stopRecording();
     const summary = engine?.finish();
     engineRef.current = null;
+    if (tachyBook && summary?.transcript) {
+      const read = wordsRead(win, summary.transcript);
+      if (recordMove(tachyBook, read)) toast(t.n('Your place in {title} moves on {n} word in Tachyread.', 'Your place in {title} moves on {n} words in Tachyread.', read, { title: tachyBook.title }));
+      setTachyBooks((list) => list.map((b) => (b.id === tachyBook.id ? { ...b, wordIndex: b.wordIndex + read, words: b.words.slice(read) } : b)));
+    }
     if (!summary) {
       clearDraft();
       toast(t('Nothing was spoken, so nothing was saved.'));
@@ -266,6 +332,10 @@ export default function Sitting({ route, navigate }) {
           {chunkCount > 0 && <div style={{ marginTop: 14 }}><SittingTrends chunks={live.chunks} /></div>}
         </div>
 
+        {win && <TachyReading book={tachyBook} win={win} heard={`${recorder.finalText} ${recorder.interim}`} />}
+
+        <PitchCard live={live} />
+
         <div className="card">
           <div className="card-head">
             <h3>{t('This part, live')}</h3>
@@ -303,6 +373,22 @@ export default function Sitting({ route, navigate }) {
           <input type="checkbox" style={{ width: 'auto' }} checked={book} onChange={(e) => updateSettings({ sittingBook: e.target.checked })} />
           <span className="small">{t('I am reading a book aloud (do not score word choice or fillers)')}</span>
         </label>
+        {tachyBooks.length > 0 && (
+          <div style={{ margin: '0 auto 16px', maxWidth: 560 }}>
+            <div className="small" style={{ marginBottom: 6 }}><b>{t('Read from Tachyread')}</b> · <span className="muted">{t('start where you are in the book; Tachyread moves on afterwards')}</span></div>
+            <div className="grid cols-2" style={{ gap: 8 }}>
+              {tachyBooks.map((b) => (
+                <button key={b.id} type="button" className={`btn ${tachyId === b.id ? 'primary' : ''}`} aria-pressed={tachyId === b.id}
+                  style={{ minHeight: 56, flexDirection: 'column', alignItems: 'flex-start', textAlign: 'start' }}
+                  onClick={() => { const on = tachyId !== b.id; setTachyId(on ? b.id : null); if (on && !book) updateSettings({ sittingBook: true }); }}>
+                  <span style={{ fontWeight: 700 }}>{b.title || t('Tachyread book')}</span>
+                  <span className="tiny">{b.totalWords ? t('word {n} of {total}', { n: formatNumber(b.wordIndex + 1), total: formatNumber(b.totalWords) }) : t('word {n}', { n: formatNumber(b.wordIndex + 1) })}</span>
+                </button>
+              ))}
+            </div>
+            {tachyBook && !recognitionOn && <p className="tiny" style={{ color: 'var(--warn)', margin: '6px 0 0' }}>{t('Following the text needs live transcription, so your place in Tachyread will not move.')}</p>}
+          </div>
+        )}
         <button className="btn rec lg" onClick={start}>● {t('Start speaking')}</button>
         <p className="tiny muted" style={{ marginTop: 10, marginBottom: 0 }}>{t('Or press Space.')}</p>
         {recorder.error && (

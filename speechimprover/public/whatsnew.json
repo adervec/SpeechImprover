@@ -1,5 +1,13 @@
 [
   {
+    "date": "2027-01-01",
+    "items": [
+      "Just speak now shows your pitch as you talk: the last 15 seconds drawn as a line over the sound, this part's pitch and how much it moves, whether your phrases end rising or falling, and how far you have drifted from the rest of the sitting. If your pitch creeps up over a long sitting, it tells you.",
+      "The sitting's trend charts now include the measures behind the scores: pitch, pitch variation, loudness and pace, one point per part.",
+      "Read a Tachyread book aloud in Just speak: when you are signed in to the same cloud in both apps, your recent Tachyread books appear as tiles. Pick one and the text starts at your place in Tachyread, follows your voice as you read, and afterwards moves your Tachyread place on by what you read."
+    ]
+  },
+  {
     "date": "2026-11-28",
     "items": [
       "Reading aloud in Tachyread now shows up here by itself when you are signed in to the same cloud on both apps, on your phone too: each read-aloud and narration session becomes a take you can see in your history, trends and streak.",

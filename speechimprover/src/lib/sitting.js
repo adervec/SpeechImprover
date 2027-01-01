@@ -24,6 +24,20 @@ export const BREAK_SEC = 20;
 const MAX_PAUSE_SEC = 3; // silence beyond this is not speaking time
 const MIN_CHUNK_SEC = 20; // a shorter tail is folded into the chunk before it
 const MAX_DT = 1.5; // a gap between windows longer than this is not counted (throttled tab)
+const TRACE_CAP = 140; // ~15 s of windows for the live pitch trace
+const round1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
+
+// The raw measures behind the scores, per part: pitch (median Hz and its spread in
+// semitones), loudness (dB below full scale) and pace. Live chunks carry full metrics,
+// saved ones the slim fields below; older saved sittings have neither (null).
+export function measuresOf(c) {
+  const m = c.metrics || {};
+  const f0 = c.f0 ?? (m.medianF0Hz > 0 ? Math.round(m.medianF0Hz) : null);
+  const f0Std = c.f0Std ?? (m.medianF0Hz > 0 ? round1(m.f0StdSemitones) : null);
+  const db = c.db ?? (m.meanRms > 0 ? round1(20 * Math.log10(m.meanRms)) : null);
+  const wpm = c.wpm ?? (m.wpm ? Math.round(m.wpm) : null);
+  return { f0, f0Std, db, wpm: wpm || null };
+}
 
 // Reading a book aloud: the words are the author's, so word choice says nothing
 // about the speaker. Dropping these two inputs makes their attributes unscored.
@@ -74,6 +88,7 @@ export function createSitting({ sampleRate, profile = {}, chunkSec = CHUNK_SEC, 
   let silentFor = 0;
   let onBreak = false;
   let recSec = resume?.recSec || 0; // seconds into the audio recording (manual pauses excluded)
+  const trace = []; // the last TRACE_CAP windows of the whole sitting (survives chunk boundaries)
 
   function closeChunk() {
     const snap = la.snapshot();
@@ -115,6 +130,8 @@ export function createSitting({ sampleRate, profile = {}, chunkSec = CHUNK_SEC, 
       }
       onBreak = false;
       la.pushWindow(buffer, spokenBefore + cur.speakSec);
+      trace.push(la.last());
+      if (trace.length > TRACE_CAP) trace.shift();
       cur.speakSec += dt;
       if (cur.speakSec >= chunkSec) closeChunk();
     },
@@ -139,7 +156,7 @@ export function createSitting({ sampleRate, profile = {}, chunkSec = CHUNK_SEC, 
       const metrics = { ...snap, ...tx, recognitionConfidence: 0 };
       // the part being spoken, scored so far (needs a few seconds of sound to mean anything)
       const partOverall = cur.speakSec >= 5 ? scoreFromMetrics(book ? forBook(metrics) : metrics, profile).overall : null;
-      return { metrics, partOverall, wordCount: tx.wordCount, speakSec: spokenBefore + cur.speakSec, chunkSec: cur.speakSec, chunks, breaks, onBreak, recSec };
+      return { metrics, partOverall, wordCount: tx.wordCount, speakSec: spokenBefore + cur.speakSec, chunkSec: cur.speakSec, chunks, breaks, onBreak, recSec, trace: trace.slice() };
     },
 
     // Everything needed to pick the sitting up again after a crash (small JSON).
@@ -189,7 +206,7 @@ export function summarizeSitting({ chunks, breaks = 0, transcript = '', book = f
     breaks,
     book,
     // slim per-chunk record kept on the session (the full metrics live in metrics.parts)
-    chunks: chunks.map((c) => ({ i: c.i, recStart: c.recStart, speakSec: c.speakSec, overall: c.overall, scores: c.scores, wpm: Math.round(c.metrics.wpm || 0), fillers: c.metrics.fillerTotal || 0 })),
+    chunks: chunks.map((c) => ({ i: c.i, recStart: c.recStart, speakSec: c.speakSec, overall: c.overall, scores: c.scores, ...measuresOf(c), wpm: Math.round(c.metrics.wpm || 0), fillers: c.metrics.fillerTotal || 0 })),
   };
 }
 
@@ -224,6 +241,12 @@ export function driftNudges(chunks) {
     const d = (wpm1 - wpm0) / wpm0;
     if (d > 0.12) out.push({ id: 'paceUp', size: d * 100 });
     else if (d < -0.12) out.push({ id: 'paceDown', size: -d * 100 });
+  }
+  // pitch creeping up over the sitting usually means tension or tiring: 1.5 semitones is audible
+  const f0a = first.map((c) => measuresOf(c).f0); const f0b = last.map((c) => measuresOf(c).f0);
+  if ([...f0a, ...f0b].every((v) => v > 0)) {
+    const st = 12 * Math.log2((f0b[0] + f0b[1]) / (f0a[0] + f0a[1]));
+    if (st >= 1.5) out.push({ id: 'pitchRising', size: st * 8 });
   }
   for (const [key, id] of [['projection', 'energyFading'], ['expressiveness', 'pitchFlattening'], ['clarity', 'clarityFading'], ['fillers', 'fillersRising']]) {
     const have = [...first, ...last].every((c) => c.scores[key] != null);
@@ -272,6 +295,11 @@ export function demo() {
   ok(Math.abs(runAvg[3].overall - result.overall) <= 1, `running score ends at the sitting score (${runAvg[3].overall} vs ${result.overall})`);
   ok(runAvg[3].scores.projection < runAvg[0].scores.projection && runAvg[3].scores.projection > result.chunks[3].scores.projection, 'running average moves more gently than the parts');
   ok(driftNudges(result.chunks).includes('energyFading'), `fading energy is flagged (got ${driftNudges(result.chunks)})`);
+  ok(result.chunks[0].f0 > 100 && result.chunks[0].f0Std > result.chunks[3].f0Std && result.chunks[0].db > result.chunks[3].db, 'saved parts keep pitch, its spread and loudness');
+  ok(live.trace.length === 140 && live.trace.some((p) => p.f0 > 0), 'the live pitch trace runs across parts');
+  const rise = [130, 130, 150, 150].map((f0, i) => ({ i, speakSec: 30, scores: {}, f0, wpm: 120 }));
+  ok(driftNudges(rise).includes('pitchRising') && !driftNudges(rise.map((c) => ({ ...c, f0: 130 }))).includes('pitchRising'), 'rising pitch is flagged, steady pitch is not');
+  ok(measuresOf({ scores: {} }).f0 === null, 'an old saved part without measures gives nulls');
   ok(result.transcript.includes('quick brown') && result.transcript.includes('lazy dog'), 'transcript kept whole');
   // a loud bang mid-way must not turn the speech after it into silence
   const s3 = createSitting({ sampleRate: sr, chunkSec: 30 });

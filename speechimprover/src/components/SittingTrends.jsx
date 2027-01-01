@@ -7,7 +7,8 @@
 // band and a 0-100 axis would flatten every trend.
 
 import { useState } from 'react';
-import { runningScores } from '../lib/sitting.js';
+import { runningScores, measuresOf } from '../lib/sitting.js';
+import { formatNumber } from '../lib/format.js';
 import { AttrLabel } from './ui.jsx';
 import { t } from '../lib/i18n.js';
 
@@ -26,16 +27,19 @@ function familyTitle(id) {
 }
 
 // series: [{ label, values: [number|null per part], color, dash, bold }]
-function TrendChart({ title, hint, series, height = 150, width = 420 }) {
+// `unit` marks a raw measure (Hz, wpm…): the scale fits the data instead of 0-100 steps of ten.
+function TrendChart({ title, hint, series, height = 150, width = 420, unit = null, decimals = 0 }) {
   const all = series.flatMap((s) => s.values).filter((v) => v != null);
   if (!all.length) return null;
   const n = Math.max(...series.map((s) => s.values.length));
-  const lo = Math.max(0, Math.floor((Math.min(...all) - 6) / 10) * 10);
-  const hi = Math.min(100, Math.ceil((Math.max(...all) + 6) / 10) * 10);
+  const pad = unit ? Math.max((Math.max(...all) - Math.min(...all)) * 0.2, decimals ? 0.5 : 2) : 0;
+  const lo = unit ? Math.min(...all) - pad : Math.max(0, Math.floor((Math.min(...all) - 6) / 10) * 10);
+  const hi = unit ? Math.max(...all) + pad : Math.min(100, Math.ceil((Math.max(...all) + 6) / 10) * 10);
+  const show = (v) => (unit ? formatNumber(v, decimals) : v);
   const W = width; const padL = 30; const padR = 10; const padT = 8; const padB = 20;
   const xAt = (i) => (n === 1 ? (padL + W - padR) / 2 : padL + (i / (n - 1)) * (W - padL - padR));
   const yAt = (v) => padT + (height - padT - padB) * (1 - (v - lo) / (hi - lo || 1));
-  const grid = [lo, Math.round((lo + hi) / 2), hi];
+  const grid = unit ? [lo, (lo + hi) / 2, hi] : [lo, Math.round((lo + hi) / 2), hi];
   return (
     <div>
       <div className="row spread wrap" style={{ gap: 6, marginBottom: 2 }}>
@@ -46,7 +50,7 @@ function TrendChart({ title, hint, series, height = 150, width = 420 }) {
         {grid.map((g) => (
           <g key={g}>
             <line x1={padL} x2={W - padR} y1={yAt(g)} y2={yAt(g)} stroke="var(--border)" />
-            <text x={padL - 5} y={yAt(g) + 3.5} textAnchor="end" fontSize="10" fill="var(--text-dim)">{g}</text>
+            <text x={padL - 5} y={yAt(g) + 3.5} textAnchor="end" fontSize="10" fill="var(--text-dim)">{show(g)}</text>
           </g>
         ))}
         {series.map((s) => {
@@ -68,7 +72,7 @@ function TrendChart({ title, hint, series, height = 150, width = 420 }) {
           return (
             <span key={s.key} className="tiny" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <svg width="22" height="8" aria-hidden="true"><line x1="1" x2="21" y1="4" y2="4" stroke={s.color} strokeWidth={s.bold ? 3 : 2} strokeDasharray={s.dash || undefined} /></svg>
-              {s.label} <b className="mono">{last ?? '–'}</b>
+              {s.label} <b className="mono">{last == null ? '–' : show(last)}</b>{unit && last != null ? ` ${unit}` : ''}
             </span>
           );
         })}
@@ -82,6 +86,16 @@ export default function SittingTrends({ chunks }) {
   if (!chunks?.length) return null;
   const running = runningScores(chunks);
   const source = view === 'running' ? running : chunks;
+
+  // the raw measures behind the scores, one point per part (older saved sittings have none)
+  const meas = chunks.map(measuresOf);
+  const line = (key, label) => [{ key, label, values: meas.map((m) => m[key]), color: 'var(--accent)', dots: true }];
+  const MEASURES = [
+    { key: 'f0', title: t('Pitch'), hint: t('median of each part'), unit: 'Hz', decimals: 0 },
+    { key: 'f0Std', title: t('Pitch variation'), hint: t('how much your pitch moves'), unit: 'st', decimals: 1 },
+    { key: 'db', title: t('Loudness'), hint: t('below full scale'), unit: 'dB', decimals: 1 },
+    { key: 'wpm', title: t('Pace'), unit: 'wpm', decimals: 0 },
+  ].filter((x) => meas.some((m) => m[x.key] != null));
 
   const overall = [
     { key: 'running', label: t('Sitting score so far'), values: running.map((r) => r.overall), color: 'var(--accent)', bold: true },
@@ -107,6 +121,14 @@ export default function SittingTrends({ chunks }) {
           return series.length ? <TrendChart key={f.id} title={familyTitle(f.id)} series={series} /> : null;
         })}
       </div>
+      {MEASURES.length > 0 && (
+        <>
+          <b className="small">{t('Measures')}</b>
+          <div className="grid cols-2" style={{ gap: 14 }}>
+            {MEASURES.map((x) => <TrendChart key={x.key} title={x.title} hint={x.hint} unit={x.unit} decimals={x.decimals} series={line(x.key, x.title)} height={120} />)}
+          </div>
+        </>
+      )}
     </div>
   );
 }

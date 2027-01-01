@@ -77,6 +77,13 @@ export function round(v, places = 0) {
   return Math.round(v * f) / f;
 }
 
+// A number for the reader, in their language's style (appFont.fmt), `max` decimals at most.
+export function formatNumber(v, max = 0) {
+  if (v == null || !Number.isFinite(v)) return '–';
+  const f = globalThis.window?.appFont?.fmt?.number;
+  return f ? f(v, { max }) : String(round(v, max));
+}
+
 export function uid() {
   return (
     Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
